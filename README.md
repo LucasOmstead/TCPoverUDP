@@ -34,6 +34,17 @@ Send a file from another terminal:
 python rudp.py send 127.0.0.1 9000 input.bin
 ```
 
+## Two-way messaging
+
+One peer listens; the other connects. For two terminals on one machine:
+
+```text
+python server.py listen 9002
+python server.py connect 9001 127.0.0.1 9002
+```
+
+The peers establish a three-way SYN / SYN-ACK / ACK handshake before starting the message threads. At either prompt, type `message Hello there` to send the text. Incoming messages appear as they arrive. Type `quit` to stop. Each message fits in one DATA packet (up to 1,000 UTF-8 bytes) and is retransmitted until its cumulative ACK arrives. Both peers must be able to send UDP datagrams to each other's configured ports.
+
 The receiver writes to `received.bin.part` while the transfer is in progress, then renames it when complete. Do not run concurrent transfers to the same output path.
 
 ## Protocol outline
@@ -51,3 +62,13 @@ python -m unittest discover -s tests -v
 ```
 
 The tests cover packet packing, malformed/corrupt packet rejection, and a localhost file transfer. They do not claim network performance results.
+
+## Code layout
+
+- `packet.py` defines the packet class and `struct` wire format.
+- `transport.py` sends and receives UDP packets.
+- `sender.py` implements file sending and the queued reliable message-sender loop.
+- `receiver.py` implements file receiving and the message receiver loop.
+- `settings.py` holds shared timing and transfer limits.
+- `rudp.py` contains the file-transfer command-line interface.
+- `server.py` wires the sender and receiver loops into two threads and handles the message prompt.
