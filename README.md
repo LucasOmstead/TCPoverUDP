@@ -43,7 +43,7 @@ python server.py listen 9002
 python server.py connect 9001 127.0.0.1 9002
 ```
 
-The peers establish a three-way SYN / SYN-ACK / ACK handshake before starting the message threads. At either prompt, type `message Hello there` to send the text. Incoming messages appear as they arrive. Type `quit` to stop. Each message fits in one DATA packet (up to 1,000 UTF-8 bytes) and is retransmitted until its cumulative ACK arrives. Both peers must be able to send UDP datagrams to each other's configured ports.
+The peers establish a three-way SYN / SYN-ACK / ACK handshake before starting the message threads. At either prompt, type `message Hello there` to send text or `file .\sample.bin` to send a file. Incoming messages appear as they arrive. Received files are written in the receiver's current directory as `sample.bin_received` after all bytes arrive. Type `quit` to stop. Messages fit in one packet; file chunks and messages are retransmitted until acknowledged. Both peers must be able to send UDP datagrams to each other's configured ports.
 
 The receiver writes to `received.bin.part` while the transfer is in progress, then renames it when complete. Do not run concurrent transfers to the same output path.
 
@@ -67,8 +67,8 @@ The tests cover packet packing, malformed/corrupt packet rejection, and a localh
 
 - `packet.py` defines the packet class and `struct` wire format.
 - `transport.py` sends and receives UDP packets.
-- `sender.py` provides `MessageSender.send_data()` for chat and file bytes; `file_to_bytes()` is the small-file helper.
-- `receiver.py` implements file receiving and the message receiver loop.
+- `sender.py` provides `MessageSender.send_data()` for chat and file bytes; `file_to_bytes()` is the file helper.
+- `receiver.py` implements the file-transfer receiver and the message/file receive loop.
 - `settings.py` holds shared timing and transfer limits.
 - `rudp.py` contains the file-transfer command-line interface.
 - `server.py` wires the sender and receiver loops into two threads and handles the message prompt.

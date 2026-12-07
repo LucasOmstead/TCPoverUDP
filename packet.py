@@ -11,6 +11,7 @@ MAX_PAYLOAD = 1000
 WINDOW = 32
 
 SYN, ACK, FIN, DATA = 1, 2, 4, 8
+FILE_START, FILE_DATA, FILE_END = 16, 32, 64
 
 # magic, version, flags, window, sequence, acknowledgment, length, reserved, CRC
 HEADER = struct.Struct("!IBBHIIHHI")

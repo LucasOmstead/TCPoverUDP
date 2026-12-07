@@ -38,41 +38,56 @@ class PacketTests(unittest.TestCase):
 
 
 class TransferTests(unittest.TestCase):
-    def test_two_message_servers_exchange_text(self):
+    def test_two_message_servers_exchange_text_and_file(self):
         received_by_a = Queue()
         received_by_b = Queue()
         port_a = free_udp_port()
         port_b = free_udp_port()
-        server_b = MessageServer(port_b, "listen", received_by_b.put)
-        listen_errors = []
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.bin"
+            source.write_bytes(bytes(range(256)) * 50)
+            receive_directory = Path(directory) / "received"
+            receive_directory.mkdir()
+            server_b = MessageServer(
+                port_b, "listen", received_by_b.put,
+                receive_directory=str(receive_directory),
+            )
+            listen_errors = []
 
-        def listen_for_peer():
+            def listen_for_peer():
+                try:
+                    server_b.start()
+                except Exception as error:
+                    listen_errors.append(error)
+
+            listener = threading.Thread(target=listen_for_peer)
+            listener.start()
+            time.sleep(0.05)
+            server_a = MessageServer(
+                port_a, "connect", received_by_a.put, "127.0.0.1", port_b,
+            )
             try:
-                server_b.start()
-            except Exception as error:
-                listen_errors.append(error)
+                server_a.start()
+                listener.join(timeout=3)
+                self.assertFalse(listener.is_alive(), "listener handshake did not finish")
+                self.assertEqual(listen_errors, [])
+                self.assertEqual(server_a.state, ConnectionState.ESTABLISHED)
+                self.assertEqual(server_b.state, ConnectionState.ESTABLISHED)
+                server_a.send_message("hello from A")
+                self.assertEqual(received_by_b.get(timeout=3), "hello from A")
+                server_b.send_message("reply from B")
+                self.assertEqual(received_by_a.get(timeout=3), "reply from B")
 
-        listener = threading.Thread(target=listen_for_peer)
-        listener.start()
-        time.sleep(0.05)
-        server_a = MessageServer(
-            port_a, "connect", received_by_a.put, "127.0.0.1", port_b,
-        )
-        try:
-            server_a.start()
-            listener.join(timeout=3)
-            self.assertFalse(listener.is_alive(), "listener handshake did not finish")
-            self.assertEqual(listen_errors, [])
-            self.assertEqual(server_a.state, ConnectionState.ESTABLISHED)
-            self.assertEqual(server_b.state, ConnectionState.ESTABLISHED)
-            server_a.send_message("hello from A")
-            self.assertEqual(received_by_b.get(timeout=3), "hello from A")
-            server_b.send_message("reply from B")
-            self.assertEqual(received_by_a.get(timeout=3), "reply from B")
-        finally:
-            server_a.close()
-            server_b.close()
-            listener.join(timeout=1)
+                server_a.send_file(str(source))
+                self.assertEqual(
+                    received_by_b.get(timeout=5), "Received file: sample.bin_received",
+                )
+                saved_file = receive_directory / "sample.bin_received"
+                self.assertEqual(saved_file.read_bytes(), source.read_bytes())
+            finally:
+                server_a.close()
+                server_b.close()
+                listener.join(timeout=1)
 
     def test_local_file_transfer(self):
         probe_receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

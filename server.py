@@ -26,7 +26,8 @@ class MessageServer:
     """Coordinate a client or listening peer and its message worker threads."""
 
     def __init__(self, local_port: int, role: str, on_message,
-                 peer_host=None, peer_port=None, on_error=None):
+                 peer_host=None, peer_port=None, on_error=None,
+                 receive_directory=None):
         if role not in ("listen", "connect"):
             raise ValueError("role must be 'listen' or 'connect'")
         if role == "connect" and (peer_host is None or peer_port is None):
@@ -36,6 +37,7 @@ class MessageServer:
         self.peer = (peer_host, peer_port) if role == "connect" else None
         self.on_message = on_message
         self.on_error = on_error or (lambda error: print(f"Error: {error}", file=sys.stderr))
+        self.receive_directory = receive_directory
         self.state = ConnectionState.CLOSED
         self.initial_sequence = secrets.randbelow(1 << 31)
         self.stopping = Event()
@@ -70,6 +72,7 @@ class MessageServer:
             expected_seq=self.peer_next_seq,
             local_next_seq=self.local_next_seq,
             reack_synack=self.role == "connect",
+            receive_directory=self.receive_directory,
         )
         self.sender_thread = Thread(target=self.sender.run, name="rudp-sender", daemon=True)
         self.receiver_thread = Thread(target=self.receiver.run, name="rudp-receiver", daemon=True)
@@ -139,6 +142,11 @@ class MessageServer:
             raise RuntimeError("connection is not established")
         self.sender.send_message(message)
 
+    def send_file(self, path: str) -> None:
+        if self.state != ConnectionState.ESTABLISHED or self.sender is None:
+            raise RuntimeError("connection is not established")
+        self.sender.send_file(path)
+
     def close(self) -> None:
         self.stopping.set()
         if self.sender is not None:
@@ -194,8 +202,13 @@ def main() -> int:
                     peer.send_message(line[len("message "):])
                 except ValueError as error:
                     print(error)
+            elif line.startswith("file "):
+                try:
+                    peer.send_file(line[len("file "):])
+                except (OSError, ValueError) as error:
+                    print(error)
             else:
-                print('Use "message <text>" to send a message, or "quit" to exit.')
+                print('Use "message <text>", "file <path>", or "quit".')
     except KeyboardInterrupt:
         print()
     finally:

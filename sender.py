@@ -6,8 +6,8 @@ import socket
 import sys
 from threading import Condition, Event
 
-from packet import ACK, DATA, FIN, MAX_PAYLOAD, SYN, WINDOW, Packet
-from settings import MAX_FILE_SIZE, RETRIES, RTO
+from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, FIN, MAX_PAYLOAD, SYN, WINDOW, Packet
+from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO
 from transport import receive_packet, send_ack, send_packet
 
 
@@ -29,14 +29,14 @@ class MessageSender:
         self.acknowledged = initial_seq
         self.waiting_end = initial_seq
 
-    def send_data(self, data: bytes) -> int:
+    def send_data(self, data: bytes, packet_type: int = DATA) -> int:
         """Send bytes in payload-sized packets using this sender's ACK policy."""
         if self.next_seq + len(data) > MAX_FILE_SIZE:
             raise ValueError("data exceeds the 32-bit sequence space")
 
         base = self.next_seq
         offset = 0
-        outstanding: dict[int, bytes] = {}
+        outstanding: dict[int, tuple[int, bytes]] = {}
         retries = 0
         while offset < len(data) or outstanding:
             # Fill the configured window with the next pieces of the byte stream.
@@ -49,8 +49,8 @@ class MessageSender:
                 end = self.next_seq + len(chunk)
                 with self.ack_condition:
                     self.waiting_end = end
-                outstanding[self.next_seq] = chunk
-                send_packet(self.socket, Packet(DATA, seq=self.next_seq, payload=chunk), self.peer)
+                outstanding[self.next_seq] = (packet_type, chunk)
+                send_packet(self.socket, Packet(packet_type, seq=self.next_seq, payload=chunk), self.peer)
                 self.next_seq = end
                 offset += len(chunk)
 
@@ -60,15 +60,15 @@ class MessageSender:
                     base = ack
                     retries = 0
                     outstanding = {
-                        seq: chunk for seq, chunk in outstanding.items()
-                        if seq + len(chunk) > base
+                        seq: item for seq, item in outstanding.items()
+                        if seq + len(item[1]) > base
                     }
                 continue
 
             if outstanding:
                 # On timeout, resend all packets that remain unacknowledged.
-                for seq, chunk in outstanding.items():
-                    send_packet(self.socket, Packet(DATA, seq=seq, payload=chunk), self.peer)
+                for seq, (flags, chunk) in outstanding.items():
+                    send_packet(self.socket, Packet(flags, seq=seq, payload=chunk), self.peer)
                 retries += 1
                 if retries >= RETRIES:
                     raise TimeoutError("data transfer timed out")
@@ -98,7 +98,19 @@ class MessageSender:
             raise ValueError(f"message must be at most {MAX_PAYLOAD} UTF-8 bytes")
         if self.stopping.is_set():
             raise RuntimeError("message server is stopped")
-        self.outgoing.put(payload)
+        self.outgoing.put(("message", payload))
+
+    def send_file(self, path: str) -> None:
+        """Queue a file for transfer to the peer's current working directory."""
+        size = os.path.getsize(path)
+        name = os.path.basename(path).encode("utf-8")
+        if size > MAX_FILE_SIZE:
+            raise ValueError("file is too large for the 32-bit sequence space")
+        if not name or FILE_METADATA.size + len(name) > MAX_PAYLOAD:
+            raise ValueError("filename is too long to send")
+        if self.stopping.is_set():
+            raise RuntimeError("message server is stopped")
+        self.outgoing.put(("file", path))
 
     def acknowledge(self, ack: int) -> None:
         """Wake the queued chat sender when its cumulative ACK advances."""
@@ -117,17 +129,31 @@ class MessageSender:
         """Send queued messages through the same send_data path as files."""
         while not self.stopping.is_set():
             try:
-                payload = self.outgoing.get(timeout=0.2)
+                item = self.outgoing.get(timeout=0.2)
             except Empty:
                 continue
-            if payload is None:
+            if item is None:
                 return
             try:
-                self.send_data(payload)
+                kind, payload = item
+                if kind == "message":
+                    self.send_data(payload)
+                else:
+                    self._send_file(payload)
             except (OSError, TimeoutError, ValueError) as error:
                 self.on_error(error)
                 self.stopping.set()
                 return
+
+    def _send_file(self, path: str) -> None:
+        """Frame file metadata, content, and final byte count over send_data."""
+        data = file_to_bytes(path)
+        name = os.path.basename(path).encode("utf-8")
+        metadata = FILE_METADATA.pack(len(data), len(name)) + name
+        self.send_data(metadata, FILE_START)
+        self.send_data(data, FILE_DATA)
+        self.send_data(FILE_SIZE.pack(len(data)), FILE_END)
+        print(f"Sent file: {path}", file=sys.stderr)
 
 
 def send_file(host: str, port: int, input_path: str) -> None:
