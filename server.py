@@ -34,7 +34,7 @@ class MessageServer:
             raise ValueError("connect role requires a peer host and port")
 
         self.role = role
-        self.peer = (peer_host, peer_port) if role == "connect" else None
+        self.peer = (socket.gethostbyname(peer_host), peer_port) if role == "connect" else None
         self.on_message = on_message
         self.on_error = on_error or (lambda error: print(f"Error: {error}", file=sys.stderr))
         self.receive_directory = receive_directory
@@ -177,15 +177,21 @@ def main() -> int:
     def show_message(message: str) -> None:
         print(f"\n[peer] {message}\n> ", end="", flush=True)
 
-    peer = MessageServer(
-        args.local_port, args.role, show_message,
-        getattr(args, "peer_host", None), getattr(args, "peer_port", None),
-    )
+    peer = None
     try:
+        peer = MessageServer(
+            args.local_port, args.role, show_message,
+            getattr(args, "peer_host", None), getattr(args, "peer_port", None),
+        )
+        if args.role == "listen":
+            print(f"Listening for a peer on UDP port {args.local_port}...", file=sys.stderr)
+        else:
+            print(f"Connecting to {peer.peer[0]}:{peer.peer[1]}...", file=sys.stderr)
         peer.start()
     except (OSError, TimeoutError) as error:
         print(f"Error: {error}", file=sys.stderr)
-        peer.close()
+        if peer is not None:
+            peer.close()
         return 1
 
     print('Connected. Type "message <text>" to send, or "quit" to exit.')
