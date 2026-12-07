@@ -53,7 +53,7 @@ Every datagram contains a 24-byte header packed with Python's `struct` library i
 
 The sender and receiver use a SYN / SYN-ACK / ACK handshake. File data uses byte offsets as sequence numbers. The sender keeps a bounded sliding window of unacknowledged packets; the receiver buffers packets that arrive early and acknowledges the next missing byte. On timeout, the sender retransmits outstanding packets. FIN and FIN-ACK close the transfer.
 
-This MVP has a fixed retransmission timeout and no congestion control, authentication, encryption, or path MTU discovery. Sequence numbers limit one file to less than 4 GiB. Use it on a trusted lab network.
+This MVP has a fixed retransmission timeout and no congestion control, authentication, encryption, or path MTU discovery. Sequence numbers limit one file to less than 4 GiB. The file helper reads the whole file into memory, so use files that fit comfortably in available RAM. Use it on a trusted lab network.
 
 ## Tests
 
@@ -67,7 +67,7 @@ The tests cover packet packing, malformed/corrupt packet rejection, and a localh
 
 - `packet.py` defines the packet class and `struct` wire format.
 - `transport.py` sends and receives UDP packets.
-- `sender.py` implements file sending and the queued reliable message-sender loop.
+- `sender.py` provides `MessageSender.send_data()` for chat and file bytes; `file_to_bytes()` is the small-file helper.
 - `receiver.py` implements file receiving and the message receiver loop.
 - `settings.py` holds shared timing and transfer limits.
 - `rudp.py` contains the file-transfer command-line interface.

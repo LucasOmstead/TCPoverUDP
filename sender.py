@@ -1,4 +1,4 @@
-"""Sender side: handshake, windowed file data, retransmission, and close."""
+"""Shared reliable sender for chat messages and file data."""
 
 import os
 from queue import Empty, Queue
@@ -12,19 +12,83 @@ from transport import receive_packet, send_ack, send_packet
 
 
 class MessageSender:
-    """Queue short messages and reliably send them one packet at a time."""
+    """Packetize bytes, retry data until ACKed, and optionally queue chat text."""
 
-    def __init__(self, sock: socket.socket, peer, stopping: Event, on_error,
-                 initial_seq: int = 0):
+    def __init__(self, sock: socket.socket, peer=None, stopping: Event | None = None,
+                 on_error=None, initial_seq: int = 0, window: int = 1,
+                 external_acks: bool = True):
         self.socket = sock
         self.peer = peer
-        self.stopping = stopping
-        self.on_error = on_error
-        self.initial_seq = initial_seq
+        self.stopping = stopping or Event()
+        self.on_error = on_error or (lambda error: print(f"Error: {error}", file=sys.stderr))
+        self.next_seq = initial_seq
+        self.window = max(1, min(window, WINDOW))
+        self.external_acks = external_acks
         self.outgoing: Queue = Queue()
         self.ack_condition = Condition()
-        self.acknowledged = 0
-        self.waiting_end = 0
+        self.acknowledged = initial_seq
+        self.waiting_end = initial_seq
+
+    def send_data(self, data: bytes) -> int:
+        """Send bytes in payload-sized packets using this sender's ACK policy."""
+        if self.next_seq + len(data) > MAX_FILE_SIZE:
+            raise ValueError("data exceeds the 32-bit sequence space")
+
+        base = self.next_seq
+        offset = 0
+        outstanding: dict[int, bytes] = {}
+        retries = 0
+        while offset < len(data) or outstanding:
+            # Fill the configured window with the next pieces of the byte stream.
+            while (
+                offset < len(data)
+                and len(outstanding) < self.window
+                and self.next_seq - base < self.window * MAX_PAYLOAD
+            ):
+                chunk = data[offset:offset + MAX_PAYLOAD]
+                end = self.next_seq + len(chunk)
+                with self.ack_condition:
+                    self.waiting_end = end
+                outstanding[self.next_seq] = chunk
+                send_packet(self.socket, Packet(DATA, seq=self.next_seq, payload=chunk), self.peer)
+                self.next_seq = end
+                offset += len(chunk)
+
+            ack = self._next_ack(base)
+            if ack is not None and base <= ack <= self.next_seq:
+                if ack > base:
+                    base = ack
+                    retries = 0
+                    outstanding = {
+                        seq: chunk for seq, chunk in outstanding.items()
+                        if seq + len(chunk) > base
+                    }
+                continue
+
+            if outstanding:
+                # On timeout, resend all packets that remain unacknowledged.
+                for seq, chunk in outstanding.items():
+                    send_packet(self.socket, Packet(DATA, seq=seq, payload=chunk), self.peer)
+                retries += 1
+                if retries >= RETRIES:
+                    raise TimeoutError("data transfer timed out")
+
+        return self.next_seq
+
+    def _next_ack(self, base: int):
+        if self.external_acks:
+            # In chat mode, the receiver thread owns the socket and notifies us of ACKs.
+            with self.ack_condition:
+                if self.acknowledged > base:
+                    return self.acknowledged
+                self.ack_condition.wait(timeout=RTO)
+                return self.acknowledged if self.acknowledged > base else None
+
+        # File mode has no inbound data stream, so this call can read ACKs directly.
+        packet, _ = receive_packet(self.socket, RTO, connected=True)
+        if packet and packet.flags & ACK and base <= packet.ack <= self.next_seq:
+            return packet.ack
+        return None
 
     def send_message(self, message: str) -> None:
         payload = message.encode("utf-8")
@@ -37,21 +101,20 @@ class MessageSender:
         self.outgoing.put(payload)
 
     def acknowledge(self, ack: int) -> None:
-        """Wake the send loop when the peer advances its cumulative ACK."""
+        """Wake the queued chat sender when its cumulative ACK advances."""
         with self.ack_condition:
             if self.acknowledged <= ack <= self.waiting_end:
                 self.acknowledged = ack
                 self.ack_condition.notify_all()
 
     def wake(self) -> None:
-        """Unblock the thread during shutdown."""
+        """Unblock the message thread during shutdown."""
         self.outgoing.put(None)
         with self.ack_condition:
             self.ack_condition.notify_all()
 
     def run(self) -> None:
-        """Read queued messages and retransmit each until it is acknowledged."""
-        next_seq = self.initial_seq
+        """Send queued messages through the same send_data path as files."""
         while not self.stopping.is_set():
             try:
                 payload = self.outgoing.get(timeout=0.2)
@@ -59,42 +122,16 @@ class MessageSender:
                 continue
             if payload is None:
                 return
-
-            end = next_seq + len(payload)
-            if end > MAX_FILE_SIZE:
-                self.on_error(ValueError("message connection sequence space exhausted"))
-                self.stopping.set()
-                return
-            with self.ack_condition:
-                self.waiting_end = end
-            packet = Packet(DATA, seq=next_seq, payload=payload)
-
-            for _ in range(RETRIES):
-                if self.stopping.is_set():
-                    return
-                try:
-                    send_packet(self.socket, packet, self.peer)
-                except OSError as error:
-                    self.on_error(error)
-                    self.stopping.set()
-                    return
-
-                with self.ack_condition:
-                    if self.acknowledged >= end:
-                        next_seq = end
-                        break
-                    self.ack_condition.wait(timeout=RTO)
-                    if self.acknowledged >= end:
-                        next_seq = end
-                        break
-            else:
-                self.on_error(TimeoutError("message delivery timed out"))
+            try:
+                self.send_data(payload)
+            except (OSError, TimeoutError, ValueError) as error:
+                self.on_error(error)
                 self.stopping.set()
                 return
 
 
 def send_file(host: str, port: int, input_path: str) -> None:
-    """Send one file reliably to the receiver listening at host:port."""
+    """Handshake, then send file bytes through the shared sender class."""
     if os.path.getsize(input_path) > MAX_FILE_SIZE:
         raise ValueError("file is too large for the 32-bit sequence space")
 
@@ -115,44 +152,9 @@ def send_file(host: str, port: int, input_path: str) -> None:
         if not established:
             raise TimeoutError("sender handshake timed out")
 
-        # Keep a bounded set of unacknowledged chunks and resend it after a timeout.
-        base = next_seq = 0
-        eof = False
-        outstanding: dict[int, bytes] = {}
-        retries = 0
-        with open(input_path, "rb") as source:
-            while not eof or outstanding:
-                while (
-                    not eof
-                    and len(outstanding) < peer_window
-                    and next_seq - base < peer_window * MAX_PAYLOAD
-                ):
-                    payload = source.read(MAX_PAYLOAD)
-                    if not payload:
-                        eof = True
-                        break
-                    outstanding[next_seq] = payload
-                    send_packet(sock, Packet(DATA, seq=next_seq, payload=payload))
-                    next_seq += len(payload)
-
-                packet, _ = receive_packet(sock, RTO, connected=True)
-                if packet and packet.flags & ACK and base <= packet.ack <= next_seq:
-                    if packet.ack > base:
-                        base = packet.ack
-                        retries = 0
-                        outstanding = {
-                            seq: data for seq, data in outstanding.items()
-                            if seq + len(data) > base
-                        }
-                    peer_window = max(1, min(packet.window, WINDOW))
-                    continue
-
-                if packet is None and outstanding:
-                    for seq, data in outstanding.items():
-                        send_packet(sock, Packet(DATA, seq=seq, payload=data))
-                    retries += 1
-                    if retries >= RETRIES:
-                        raise TimeoutError("data transfer timed out")
+        # File transfer uses the same sender with a sliding window and direct ACK reads.
+        sender = MessageSender(sock, window=peer_window, external_acks=False)
+        next_seq = sender.send_data(file_to_bytes(input_path))
 
         # FIN is retried until the receiver confirms the complete byte count.
         for _ in range(RETRIES):
@@ -165,3 +167,9 @@ def send_file(host: str, port: int, input_path: str) -> None:
         raise TimeoutError("file transfer close timed out")
     finally:
         sock.close()
+
+
+def file_to_bytes(path: str) -> bytes:
+    """Read the input file as bytes for MessageSender.send_data."""
+    with open(path, "rb") as source:
+        return source.read()
