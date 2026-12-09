@@ -111,7 +111,7 @@ class MessageReceiver:
         if not name or name in (".", ".."):
             return
 
-        final_path = os.path.join(self.receive_directory, name + "_received")
+        final_path = os.path.join(self.receive_directory, name)
         temp_path = final_path + ".part"
         try:
             output = open(temp_path, "wb")
