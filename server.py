@@ -1,4 +1,5 @@
 """CLI and three-way connection handshake for two-way UDP messaging."""
+# Handles the command line arguments and combining the sender and receiver into a reliable message transfer system
 
 import argparse
 from enum import Enum, auto
@@ -21,22 +22,21 @@ class ConnectionState(Enum):
     SYN_RECEIVED = auto()
     ESTABLISHED = auto()
 
-
+# Combines the sender and receiver classes to allow them to work together
 class MessageServer:
-    """Coordinate a client or listening peer and its message worker threads."""
 
     def __init__(self, local_port: int, role: str, on_message,
-                 peer_host=None, peer_port=None, on_error=None,
+                 peer_host=None, peer_port=None,
                  receive_directory=None):
-        if role not in ("listen", "connect"):
-            raise ValueError("role must be 'listen' or 'connect'")
-        if role == "connect" and (peer_host is None or peer_port is None):
-            raise ValueError("connect role requires a peer host and port")
+        
+        # if role not in ("listen", "connect"):
+        #     raise ValueError("role must be 'listen' or 'connect'")
+        # if role == "connect" and (peer_host is None or peer_port is None):
+        #     raise ValueError("connect role requires a peer host and port")
 
         self.role = role
         self.peer = (socket.gethostbyname(peer_host), peer_port) if role == "connect" else None
         self.on_message = on_message
-        self.on_error = on_error or (lambda error: print(f"Error: {error}", file=sys.stderr))
         self.receive_directory = receive_directory
         self.state = ConnectionState.CLOSED
         self.initial_sequence = secrets.randbelow(1 << 31)
@@ -50,8 +50,8 @@ class MessageServer:
         self.local_next_seq = self.initial_sequence + 1
         self.peer_next_seq = 0
 
-    def start(self) -> None:
-        """Complete the handshake first, then start the message worker threads."""
+    # Perform the three way handshake and start the threads for sending and receiving
+    def start(self):
         try:
             if self.role == "connect":
                 self._connect_handshake()
@@ -63,52 +63,42 @@ class MessageServer:
             raise
 
         # Connect the established sequence spaces to the reusable protocol loops.
-        self.sender = MessageSender(
-            self.socket, self.peer, self.stopping, self.on_error, self.local_next_seq,
-        )
+        self.sender = MessageSender(self.socket, self.peer, self.stopping,  self.local_next_seq)
         self.receiver = MessageReceiver(
             self.socket, self.peer, self.stopping,
-            self.sender.acknowledge, self.on_message, self.on_error,
+            self.sender.acknowledge, self.on_message,
             expected_seq=self.peer_next_seq,
             local_next_seq=self.local_next_seq,
             reack_synack=self.role == "connect",
-            receive_directory=self.receive_directory,
-        )
+            receive_directory=self.receive_directory)
         self.sender_thread = Thread(target=self.sender.run, name="rudp-sender", daemon=True)
         self.receiver_thread = Thread(target=self.receiver.run, name="rudp-receiver", daemon=True)
         self.receiver_thread.start()
         self.sender_thread.start()
 
-    def _connect_handshake(self) -> None:
-        """Send SYN, accept a matching SYN-ACK, and confirm with the third ACK."""
+    # Perform handshack for the client looking to connect
+    def _connect_handshake(self):
         self.state = ConnectionState.SYN_SENT
         syn = Packet(SYN, seq=self.initial_sequence)
         for _ in range(RETRIES):
             send_packet(self.socket, syn, self.peer)
             packet, source = receive_packet(self.socket, RTO)
-            if (
-                packet
-                and source == self.peer
-                and packet.flags == (SYN | ACK)
-                and packet.ack == self.local_next_seq
-            ):
+            if (packet and source == self.peer and packet.flags == (SYN | ACK) and packet.ack == self.local_next_seq):
                 self.state = ConnectionState.SYN_RECEIVED
                 self.peer_next_seq = packet.seq + 1
-                final_ack = Packet(
-                    ACK,
-                    seq=self.local_next_seq,
-                    ack=self.peer_next_seq,
-                )
+                final_ack = Packet(ACK, seq=self.local_next_seq, ack=self.peer_next_seq)
                 send_packet(self.socket, final_ack, self.peer)
                 self.state = ConnectionState.ESTABLISHED
                 return
         raise TimeoutError("connection handshake timed out")
 
-    def _listen_handshake(self) -> None:
+    # Perform handshake from the client waiting to be connected to
+    def _listen_handshake(self):
         """Wait for SYN, retry SYN-ACK, and establish after the final ACK."""
         self.state = ConnectionState.LISTEN
         client_initial_seq = None
-        for _ in range(RETRIES):
+        # for _ in range(RETRIES):
+        while True:
             packet, source = receive_packet(self.socket, RTO)
             if packet and packet.flags == SYN:
                 self.peer = source
@@ -118,11 +108,7 @@ class MessageServer:
         if client_initial_seq is None:
             raise TimeoutError("no client connected before handshake timeout")
 
-        syn_ack = Packet(
-            SYN | ACK,
-            seq=self.initial_sequence,
-            ack=client_initial_seq + 1,
-        )
+        syn_ack = Packet(SYN | ACK, seq=self.initial_sequence, ack=client_initial_seq + 1)
         for _ in range(RETRIES):
             send_packet(self.socket, syn_ack, self.peer)
             packet, source = receive_packet(self.socket, RTO)
@@ -137,17 +123,20 @@ class MessageServer:
                 continue
         raise TimeoutError("connection handshake timed out")
 
-    def send_message(self, message: str) -> None:
+    # Call the sender's send_message if the connection is established
+    def send_message(self, message):
         if self.state != ConnectionState.ESTABLISHED or self.sender is None:
             raise RuntimeError("connection is not established")
         self.sender.send_message(message)
 
-    def send_file(self, path: str) -> None:
+    # Call the sender's send_file if the connection is established
+    def send_file(self, path):
         if self.state != ConnectionState.ESTABLISHED or self.sender is None:
             raise RuntimeError("connection is not established")
         self.sender.send_file(path)
 
-    def close(self) -> None:
+    # Stop the threads and close the socket.
+    def close(self):
         self.stopping.set()
         if self.sender is not None:
             self.sender.wake()
@@ -159,7 +148,7 @@ class MessageServer:
         self.state = ConnectionState.CLOSED
 
 
-def main() -> int:
+def main():
     parser = argparse.ArgumentParser(description="Two-way reliable UDP text messaging")
     roles = parser.add_subparsers(dest="role", required=True)
     listener = roles.add_parser("listen", help="wait for a connecting peer")
@@ -179,10 +168,7 @@ def main() -> int:
 
     peer = None
     try:
-        peer = MessageServer(
-            args.local_port, args.role, show_message,
-            getattr(args, "peer_host", None), getattr(args, "peer_port", None),
-        )
+        peer = MessageServer(args.local_port, args.role, show_message, getattr(args, "peer_host", None), getattr(args, "peer_port", None))
         if args.role == "listen":
             print(f"Listening for a peer on UDP port {args.local_port}...", file=sys.stderr)
         else:
@@ -197,10 +183,10 @@ def main() -> int:
     print('Connected. Type "message <text>" to send, or "quit" to exit.')
     try:
         while True:
-            try:
-                line = input("> ")
-            except EOFError:
-                break
+            # try:
+            line = input("> ")
+            # except EOFError:
+            #     break
             if line in ("quit", "exit"):
                 break
             if line.startswith("message "):
@@ -222,5 +208,6 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+# if __name__ == "__main__":
+#     raise SystemExit(main())
+main()

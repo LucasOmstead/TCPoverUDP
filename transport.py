@@ -1,11 +1,11 @@
-"""Small helpers that move encoded packets through UDP sockets."""
+# Helper functions for sending/receiving packets and ACKs
 
 import socket
 
-from packet import ACK, MAX_DATAGRAM_SIZE, Packet, WINDOW
+from packet import ACK, MAX_DATAGRAM_SIZE, Packet
 
 
-def send_packet(sock: socket.socket, packet: Packet, peer=None) -> None:
+def send_packet(sock, packet, peer=None) -> None:
     """Send on a connected sender socket or to a receiver's remembered peer."""
     encoded = packet.serialize()
     if peer is None:
@@ -14,7 +14,7 @@ def send_packet(sock: socket.socket, packet: Packet, peer=None) -> None:
         sock.sendto(encoded, peer)
 
 
-def receive_packet(sock: socket.socket, timeout: float, connected: bool = False):
+def receive_packet(sock, timeout, connected=False):
     """Receive and decode one datagram; return (None, None) on timeout/bad data."""
     sock.settimeout(timeout)
     try:
@@ -32,4 +32,4 @@ def receive_packet(sock: socket.socket, timeout: float, connected: bool = False)
 
 def send_ack(sock: socket.socket, ack: int, peer=None, extra_flags: int = 0) -> None:
     """Send a cumulative acknowledgment, optionally combined with SYN or FIN."""
-    send_packet(sock, Packet(ACK | extra_flags, ack=ack, window=WINDOW), peer)
+    send_packet(sock, Packet(ACK | extra_flags, ack=ack), peer)
