@@ -7,7 +7,7 @@ import sys
 from threading import Event
 
 from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, FIN, MAX_PAYLOAD, SYN, Packet
-from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO
+from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO, WINDOW_PACKETS
 from transport import receive_packet, send_ack, send_packet
 
 
@@ -28,6 +28,7 @@ class MessageReceiver:
         self.receive_directory = receive_directory or os.getcwd()
         self.on_file = on_file or (lambda name: self.on_message(f"Received file: {name}"))
         self.incoming_file = None
+        self.buffered = {}
 
     # Continuously receive packets and send the ACK packets back in order
     def run(self):
@@ -46,26 +47,52 @@ class MessageReceiver:
                 send_packet(self.socket, Packet(ACK, seq=self.local_next_seq, ack=packet.seq + 1), self.peer)
             elif packet.flags == ACK:
                 self.on_ack(packet.ack)
-            elif packet.flags == DATA:
-                message = None
-                if (packet.seq == self.expected and packet.payload and self.expected + len(packet.payload) <= MAX_FILE_SIZE):
-                    self.expected += len(packet.payload)
-                    message = packet.payload.decode(errors="replace")
-                # ACK duplicates too, so a lost ACK does not cause duplicate display.
-                send_ack(self.socket, self.expected, self.peer)
-                if message is not None:
-                    self.on_message(message)
-            elif packet.flags == FILE_START:
-                self._start_file(packet)
-                send_ack(self.socket, self.expected, self.peer)
-            elif packet.flags == FILE_DATA:
-                self._write_file_chunk(packet)
-                send_ack(self.socket, self.expected, self.peer)
-            elif packet.flags == FILE_END:
-                received_name = self._finish_file(packet)
-                send_ack(self.socket, self.expected, self.peer)
-                if received_name is not None:
-                    self.on_file(received_name)
+            elif packet.flags in (DATA, FILE_START, FILE_DATA, FILE_END):
+                self._receive_data(packet)
+
+    # Buffer packets that arrive ahead, then deliver the contiguous sequence in order.
+    def _receive_data(self, packet):
+        messages = []
+        received_files = []
+        window_end = self.expected + WINDOW_PACKETS * MAX_PAYLOAD
+
+        if packet.seq == self.expected:
+            next_packet = packet
+        elif (
+            self.expected < packet.seq
+            and packet.payload
+            and packet.seq + len(packet.payload) <= window_end
+            and len(self.buffered) < WINDOW_PACKETS - 1
+        ):
+            self.buffered.setdefault(packet.seq, packet)
+            next_packet = None
+        else:
+            next_packet = None
+
+        while next_packet is not None:
+            previous_expected = self.expected
+            if next_packet.flags == DATA and next_packet.payload and self.expected + len(next_packet.payload) <= MAX_FILE_SIZE:
+                self.expected += len(next_packet.payload)
+                messages.append(next_packet.payload.decode(errors="replace"))
+            elif next_packet.flags == FILE_START:
+                self._start_file(next_packet)
+            elif next_packet.flags == FILE_DATA:
+                self._write_file_chunk(next_packet)
+            elif next_packet.flags == FILE_END:
+                name = self._finish_file(next_packet)
+                if name is not None:
+                    received_files.append(name)
+
+            if self.expected == previous_expected:
+                break
+            next_packet = self.buffered.pop(self.expected, None)
+
+        # ACK even duplicates and out-of-window packets so the sender learns the next missing byte.
+        send_ack(self.socket, self.expected, self.peer)
+        for message in messages:
+            self.on_message(message)
+        for name in received_files:
+            self.on_file(name)
 
     # Prepare for the incoming file by making a temporary file to copy the bytes into
     def _start_file(self, packet):

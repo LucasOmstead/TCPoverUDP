@@ -7,7 +7,7 @@ import sys
 from threading import Condition, Event
 
 from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, FIN, MAX_PAYLOAD, SYN, Packet
-from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO
+from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO, WINDOW_PACKETS
 from transport import receive_packet, send_ack, send_packet
 
 # Send messages.  Will retry until an ACK packet is received.
@@ -26,7 +26,7 @@ class MessageSender:
         self.acknowledged = initial_seq
         self.waiting_end = initial_seq
 
-    # Divides bytes into chuncks that fit in the max payload and send them one by one.
+    # Keep a fixed number of packets in flight; cumulative ACKs open slots in the window.
     def send_data(self, data, packet_type=DATA):
         if self.next_seq + len(data) > MAX_FILE_SIZE:
             raise ValueError("data exceeds the 32-bit sequence space")
@@ -34,10 +34,9 @@ class MessageSender:
         base = self.next_seq
         offset = 0
         outstanding = {}
-        # outstanding: dict[int, tuple[int, bytes]] = {}
         retries = 0
         while offset < len(data) or outstanding:
-            while offset < len(data):
+            while offset < len(data) and len(outstanding) < WINDOW_PACKETS:
                 chunk = data[offset:offset + MAX_PAYLOAD]
                 end = self.next_seq + len(chunk)
                 with self.ack_condition:
@@ -47,8 +46,11 @@ class MessageSender:
                 self.next_seq = end
                 offset += len(chunk)
 
+            if not outstanding:
+                break
+
             ack = self._next_ack(base)
-            if ack is not None and base <= ack <= self.next_seq:
+            if ack is not None and base < ack <= self.next_seq:
                 if ack > base:
                     base = ack
                     retries = 0
@@ -106,7 +108,7 @@ class MessageSender:
     # Used by the receiver to tell the sender when the ACK has updated so it knows which packets it needs to keep resending.
     def acknowledge(self, ack):
         with self.ack_condition:
-            if self.acknowledged <= ack <= self.waiting_end:
+            if self.acknowledged < ack <= self.waiting_end:
                 self.acknowledged = ack
                 self.ack_condition.notify_all()
 

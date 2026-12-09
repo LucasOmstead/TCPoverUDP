@@ -49,9 +49,9 @@ The receiver writes to `received.bin.part` while the transfer is in progress, th
 
 ## Protocol outline
 
-Every datagram contains a 24-byte header packed with Python's `struct` library in network byte order, followed by up to 1,000 payload bytes. The header has a magic value, version, flags, advertised window, byte sequence number, cumulative acknowledgment, payload length, and CRC-32 checksum.
+Every datagram contains a header packed with Python's `struct` library in network byte order, followed by up to 1,000 payload bytes. The header carries flags, a byte sequence number, a cumulative acknowledgment, payload length, a reserved field, and a CRC-32 checksum.
 
-The sender and receiver use a SYN / SYN-ACK / ACK handshake. File data uses byte offsets as sequence numbers. The sender keeps a bounded sliding window of unacknowledged packets; the receiver buffers packets that arrive early and acknowledges the next missing byte. On timeout, the sender retransmits outstanding packets. FIN and FIN-ACK close the transfer.
+The sender and receiver use a SYN / SYN-ACK / ACK handshake. File data uses byte offsets as sequence numbers. The sender keeps up to 16 packets in flight; the receiver buffers up to 15 early packets and acknowledges the next missing byte. On timeout, the sender retransmits packets that remain unacknowledged. This fixed window provides basic pacing, but it is not adaptive congestion control or an advertised receive window.
 
 This MVP has a fixed retransmission timeout and no congestion control, authentication, encryption, or path MTU discovery. Sequence numbers limit one file to less than 4 GiB. The file helper reads the whole file into memory, so use files that fit comfortably in available RAM. Use it on a trusted lab network.
 
