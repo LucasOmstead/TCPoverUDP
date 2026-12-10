@@ -1,4 +1,3 @@
-"""CLI and three-way connection handshake for two-way UDP messaging."""
 # Handles the command line arguments and combining the sender and receiver into a reliable message transfer system
 
 import argparse
@@ -25,7 +24,7 @@ class ConnectionState(Enum):
 # Combines the sender and receiver classes to allow them to work together
 class MessageServer:
 
-    def __init__(self, local_port: int, role: str, on_message,
+    def __init__(self, local_port, role, on_message,
                  peer_host=None, peer_port=None,
                  receive_directory=None):
         
@@ -94,7 +93,6 @@ class MessageServer:
 
     # Perform handshake from the client waiting to be connected to
     def _listen_handshake(self):
-        """Wait for SYN, retry SYN-ACK, and establish after the final ACK."""
         self.state = ConnectionState.LISTEN
         client_initial_seq = None
         # for _ in range(RETRIES):
@@ -163,7 +161,7 @@ def main():
     if args.role == "connect" and not 1 <= args.peer_port <= 65535:
         parser.error("peer port must be between 1 and 65535")
 
-    def show_message(message: str) -> None:
+    def show_message(message):
         print(f"\n[peer] {message}\n> ", end="", flush=True)
 
     peer = None

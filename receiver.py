@@ -1,13 +1,9 @@
-"""Receiver side: handshake, reorder buffering, file writing, and close."""
 # Class for receiving and acknowledging packets
 
 import os
-import socket
-import sys
-from threading import Event
 
-from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, FIN, MAX_PAYLOAD, SYN, Packet
-from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO, WINDOW_PACKETS
+from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, MAX_PAYLOAD, SYN, Packet
+from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, WINDOW_PACKETS
 from transport import receive_packet, send_ack, send_packet
 
 
@@ -30,25 +26,6 @@ class MessageReceiver:
         self.incoming_file = None
         self.buffered = {}
 
-    # Continuously receive packets and send the ACK packets back in order
-    def run(self):
-        while not self.stopping.is_set():
-            try:
-                packet, source = receive_packet(self.socket, 0.2)
-            except OSError:
-                if not self.stopping.is_set():
-                    self.stopping.set()
-                return
-
-            if packet is None or source != self.peer:
-                continue
-            # The peer may retransmit SYN-ACK if our handshake ACK was lost.
-            if packet.flags == (SYN | ACK) and self.reack_synack:
-                send_packet(self.socket, Packet(ACK, seq=self.local_next_seq, ack=packet.seq + 1), self.peer)
-            elif packet.flags == ACK:
-                self.on_ack(packet.ack)
-            elif packet.flags in (DATA, FILE_START, FILE_DATA, FILE_END):
-                self._receive_data(packet)
 
     # Buffer packets that arrive ahead, then deliver the contiguous sequence in order.
     def _receive_data(self, packet):
@@ -58,12 +35,7 @@ class MessageReceiver:
 
         if packet.seq == self.expected:
             next_packet = packet
-        elif (
-            self.expected < packet.seq
-            and packet.payload
-            and packet.seq + len(packet.payload) <= window_end
-            and len(self.buffered) < WINDOW_PACKETS - 1
-        ):
+        elif (self.expected < packet.seq and packet.payload and packet.seq + len(packet.payload) <= window_end and len(self.buffered) < WINDOW_PACKETS - 1):
             self.buffered.setdefault(packet.seq, packet)
             next_packet = None
         else:
@@ -159,71 +131,23 @@ class MessageReceiver:
         self.incoming_file = None
         self.expected += len(packet.payload)
         return os.path.basename(current["final_path"])
+    
+    # Continuously receive packets and send the ACK packets back in order
+    def run(self):
+        while not self.stopping.is_set():
+            try:
+                packet, source = receive_packet(self.socket, 0.2)
+            except OSError:
+                if not self.stopping.is_set():
+                    self.stopping.set()
+                return
 
-
-# def receive_file(port: int, output_path: str) -> None:
-#     """Receive one file on the given UDP port and save it at output_path."""
-#     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-#     sock.bind(("0.0.0.0", port))
-#     temp_path = output_path + ".part"
-#     print(f"Waiting for a sender on UDP port {port}...", file=sys.stderr)
-
-#     # Remember the first sender and answer its SYN to establish this transfer.
-#     peer = None
-#     for _ in range(RETRIES):
-#         packet, source = receive_packet(sock, RTO)
-#         if packet and packet.flags == SYN:
-#             peer = source
-#             send_ack(sock, 0, peer, SYN)
-#             break
-#     if peer is None:
-#         sock.close()
-#         raise TimeoutError("sender handshake timed out")
-
-#     expected = 0
-#     buffered: dict[int, bytes] = {}
-#     try:
-#         with open(temp_path, "wb+") as output:
-#             while True:
-#                 packet, source = receive_packet(sock, 1.0)
-#                 if packet is None or source != peer:
-#                     continue
-#                 if packet.flags == SYN:
-#                     send_ack(sock, 0, peer, SYN)
-#                     continue
-
-#                 # Store packets within the receive window, then write contiguous bytes.
-#                 if packet.flags == DATA:
-#                     end = packet.seq + len(packet.payload)
-#                     # in_window = (
-#                     #     packet.payload
-#                     #     and end <= MAX_FILE_SIZE
-#                     #     and expected <= packet.seq
-#                     #     and end - expected <= WINDOW * MAX_PAYLOAD
-#                     # )
-#                     if packet.payload and end <= MAX_FILE_SIZE and expected <= packet.seq:
-#                         buffered.setdefault(packet.seq, packet.payload)
-#                         while expected in buffered:
-#                             chunk = buffered.pop(expected)
-#                             output.seek(expected)
-#                             output.write(chunk)
-#                             expected += len(chunk)
-#                     send_ack(sock, expected, peer)
-#                     continue
-
-#                 # FIN is accepted only when all file bytes are already in order.
-#                 if packet.flags == FIN and packet.seq == expected:
-#                     output.flush()
-#                     break
-
-#         # Repeat FIN-ACK in case it was lost; the sender's final ACK ends the wait.
-#         for _ in range(RETRIES):
-#             send_ack(sock, expected, peer, FIN)
-#             packet, source = receive_packet(sock, RTO)
-#             if packet and source == peer and packet.flags == ACK and packet.ack == expected:
-#                 break
-
-#         os.replace(temp_path, output_path)
-#         print(f"Received {expected} bytes -> {output_path}", file=sys.stderr)
-#     finally:
-#         sock.close()
+            if packet is None or source != self.peer:
+                continue
+            # The peer may retransmit SYN-ACK if our handshake ACK was lost.
+            if packet.flags == (SYN | ACK) and self.reack_synack:
+                send_packet(self.socket, Packet(ACK, seq=self.local_next_seq, ack=packet.seq + 1), self.peer)
+            elif packet.flags == ACK:
+                self.on_ack(packet.ack)
+            elif packet.flags in (DATA, FILE_START, FILE_DATA, FILE_END):
+                self._receive_data(packet)

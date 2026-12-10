@@ -2,11 +2,10 @@
 
 import os
 from queue import Empty, Queue
-# import socket
 import sys
 from threading import Condition, Event
 
-from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, FIN, MAX_PAYLOAD, SYN, Packet
+from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, MAX_PAYLOAD, Packet
 from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO, WINDOW_PACKETS
 from transport import receive_packet, send_ack, send_packet
 
@@ -26,7 +25,7 @@ class MessageSender:
         self.acknowledged = initial_seq
         self.waiting_end = initial_seq
 
-    # Keep a fixed number of packets in flight; cumulative ACKs open slots in the window.
+    # Keep a set number of packets sending at once.  Cumulative ACKs open slots in the window.
     def send_data(self, data, packet_type=DATA):
         if self.next_seq + len(data) > MAX_FILE_SIZE:
             raise ValueError("data exceeds the 32-bit sequence space")
@@ -118,6 +117,16 @@ class MessageSender:
         with self.ack_condition:
             self.ack_condition.notify_all()
 
+    # Gets bytes for the file and sends it with send_data
+    def _send_file(self, path):
+        data = file_to_bytes(path)
+        name = os.path.basename(path).encode()
+        metadata = FILE_METADATA.pack(len(data), len(name)) + name
+        self.send_data(metadata, FILE_START)
+        self.send_data(data, FILE_DATA)
+        self.send_data(FILE_SIZE.pack(len(data)), FILE_END)
+        print(f"Sent file: {path}", file=sys.stderr)
+
     # Primary function that will repeatedly send messages and files in the outgoing queue.
     def run(self):
         while not self.stopping.is_set():
@@ -136,55 +145,6 @@ class MessageSender:
             except (OSError, TimeoutError, ValueError):
                 self.stopping.set()
                 return
-
-    # Gets bytes for the file and sends it with send_data
-    def _send_file(self, path):
-        data = file_to_bytes(path)
-        name = os.path.basename(path).encode()
-        metadata = FILE_METADATA.pack(len(data), len(name)) + name
-        self.send_data(metadata, FILE_START)
-        self.send_data(data, FILE_DATA)
-        self.send_data(FILE_SIZE.pack(len(data)), FILE_END)
-        print(f"Sent file: {path}", file=sys.stderr)
-
-
-# def send_file(host: str, port: int, input_path: str) -> None:
-#     """Handshake, then send file bytes through the shared sender class."""
-#     if os.path.getsize(input_path) > MAX_FILE_SIZE:
-#         raise ValueError("file is too large for the 32-bit sequence space")
-
-#     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-#     sock.connect((host, port))
-#     peer_window = WINDOW
-#     try:
-#         # Establish the connection and learn how many packets the receiver can accept.
-#         established = False
-#         for _ in range(RETRIES):
-#             send_packet(sock, Packet(SYN))
-#             packet, _ = receive_packet(sock, RTO, connected=True)
-#             if packet and packet.flags & (SYN | ACK) == (SYN | ACK):
-#                 peer_window = max(1, min(packet.window, WINDOW))
-#                 send_ack(sock, 0)
-#                 established = True
-#                 break
-#         if not established:
-#             raise TimeoutError("sender handshake timed out")
-
-#         # File transfer uses the same sender with a sliding window and direct ACK reads.
-#         sender = MessageSender(sock, window=peer_window, external_acks=False)
-#         next_seq = sender.send_data(file_to_bytes(input_path))
-
-#         # FIN is retried until the receiver confirms the complete byte count.
-#         for _ in range(RETRIES):
-#             send_packet(sock, Packet(FIN, seq=next_seq))
-#             packet, _ = receive_packet(sock, RTO, connected=True)
-#             if packet and packet.flags & (ACK | FIN) == (ACK | FIN) and packet.ack == next_seq:
-#                 send_ack(sock, next_seq)
-#                 print(f"Sent {next_seq} bytes from {input_path}", file=sys.stderr)
-#                 return
-#         raise TimeoutError("file transfer close timed out")
-#     finally:
-#         sock.close()
 
 # Gives the bytes of the file for the input file
 def file_to_bytes(path):
