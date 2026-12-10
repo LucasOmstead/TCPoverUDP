@@ -7,7 +7,7 @@ from threading import Condition, Event
 
 from packet import ACK, DATA, FILE_DATA, FILE_END, FILE_START, MAX_PAYLOAD, Packet
 from settings import FILE_METADATA, FILE_SIZE, MAX_FILE_SIZE, RETRIES, RTO, WINDOW_PACKETS
-from transport import receive_packet, send_ack, send_packet
+from transport import receive_packet, send_packet
 
 # Send messages.  Will retry until an ACK packet is received.
 class MessageSender:
